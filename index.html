@@ -100,7 +100,10 @@
   .nds select { padding: 5px 6px; }
   .nds button { padding: 2px 8px; font-size: 12px; }
   #ndsInfo { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; font-size: 12px; color: var(--sub); }
-  #ndsNote { flex-basis: 100%; font-size: 12px; color: var(--error); }
+  #ndsNote, #tileMsg { flex-basis: 100%; font-size: 12px; color: var(--error); }
+  .tilejump { flex-basis: 100%; display: flex; gap: 6px; align-items: center; }
+  .tilejump input { flex: 1; min-width: 0; padding: 6px 8px; font-size: 13px; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
+  .nds .tilejump button { padding: 6px 12px; font-size: 13px; }
   #pin {
     position: absolute; left: 50%; top: 50%; width: 28px; height: 40px; pointer-events: none;
     transform: translate(calc(-50% + var(--px, 0px) + var(--sx)), calc(-100% + var(--py, 0px) + var(--sy)));
@@ -172,6 +175,11 @@
         <button class="copy" type="button" title="タイルIDをコピー">コピー</button>
       </div>
       <div id="ndsNote" hidden></div>
+      <form class="tilejump" id="tileForm" title="パックドタイルIDを入力すると、そのタイルの中央へ移動します（レベルはIDから自動で判定）">
+        <input id="tileIn" class="mono" type="text" inputmode="numeric" autocomplete="off" spellcheck="false" placeholder="タイルIDで移動" aria-label="タイルIDで移動">
+        <button type="submit">移動</button>
+      </form>
+      <div id="tileMsg" hidden></div>
     </div>
   </div>
 </aside>
@@ -589,6 +597,23 @@ if (typeof document !== 'undefined') (function () {
   $('ndsLevel').value = 14;
   $('ndsOn').addEventListener('change', () => { drawGrid(); save(); });
   $('ndsLevel').addEventListener('change', () => { drawGrid(); save(); });
+
+  // タイルIDを入力して、そのタイルの中央へ移動（地点リストには入れない）
+  $('tileForm').addEventListener('submit', e => {
+    e.preventDefault();
+    const v = $('tileIn').value.trim().replace(/[０-９－＋]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)).replace(/[−―]/g, '-');
+    const t = /^[-+]?\d+$/.test(v) ? ndsTileFromId(+v) : null;
+    $('tileMsg').hidden = !!t;
+    if (!t) { $('tileMsg').textContent = v ? 'タイルIDとして読み取れません' : 'タイルIDを入力してください'; return; }
+    $('tileIn').value = t.packed;
+    $('ndsLevel').value = t.level;           // レベルはIDに合わせる
+    cur = { lat: t.lat, lng: t.lng };
+    center = { lat: t.lat, lng: t.lng };
+    moved = true;
+    draw();
+    save();
+  });
+  $('tileIn').addEventListener('input', () => { $('tileMsg').hidden = true; });
 
   // ---- 境界線のドラッグ ----
   const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), Math.max(lo, hi));
