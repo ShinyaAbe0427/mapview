@@ -79,6 +79,11 @@
   .bar a { color: var(--accent); text-decoration: none; }
   .bar a:hover { text-decoration: underline; }
   iframe { flex: 1; width: 100%; border: 0; background: var(--bg); }
+  .mapwrap { flex: 1; min-height: 0; position: relative; display: flex; }
+  #overlay { position: absolute; inset: 0; cursor: crosshair; }
+  .bar .tools { display: flex; gap: 10px; align-items: center; min-width: 0; }
+  .bar button { padding: 2px 8px; font-size: 12px; }
+  #pos { color: var(--text); }
   .placeholder { flex: 1; display: grid; place-items: center; color: var(--sub); padding: 20px; text-align: center; }
 
   @media (max-width: 1100px) { main { grid-template-columns: 1fr; grid-template-rows: 1fr 1fr; } }
@@ -133,9 +138,22 @@
 
 <main>
   <section>
-    <div class="bar"><span>地図</span><a id="mapLink" target="_blank" rel="noopener" hidden>Googleマップで開く ↗</a></div>
+    <div class="bar">
+      <span class="tools">
+        <span>地図</span>
+        <label title="オン：地図をクリックした場所へストリートビューを移動します（ホイールでズーム）&#10;オフ：Googleマップ本来の操作（ドラッグで移動など）ができます">
+          <input type="checkbox" id="clickMode" checked> クリックで移動
+        </label>
+        <span id="pos" class="mono"></span>
+        <button id="add" type="button" hidden title="クリックした位置を地点リストの末尾に追加します">＋ リストに追加</button>
+      </span>
+      <a id="mapLink" target="_blank" rel="noopener" hidden>Googleマップで開く ↗</a>
+    </div>
     <div class="placeholder" id="mapEmpty">地点を選ぶと、ここに地図が表示されます</div>
-    <iframe id="map" title="地図" hidden referrerpolicy="no-referrer-when-downgrade" allowfullscreen></iframe>
+    <div class="mapwrap" id="mapWrap" hidden>
+      <iframe id="map" title="地図" referrerpolicy="no-referrer-when-downgrade" allowfullscreen></iframe>
+      <div id="overlay" title="クリックした場所へストリートビューを移動"></div>
+    </div>
   </section>
   <section>
     <div class="bar"><span>ストリートビュー</span><a id="svLink" target="_blank" rel="noopener" hidden>Googleマップで開く ↗</a></div>
@@ -211,6 +229,19 @@ function parseText(text, lngFirst) {
   return { points, badLines };
 }
 
+// 地図の中心 (lat, lng)・ズーム z のとき、中心から (dx, dy) ピクセル離れた点の座標を求める（Webメルカトル）
+function offsetToLatLng(lat, lng, z, dx, dy) {
+  const W = 256 * Math.pow(2, z);
+  const s = Math.sin(lat * Math.PI / 180);
+  const x = (lng + 180) / 360 * W + dx;
+  const y = (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * W + dy;
+  const n = Math.PI - 2 * Math.PI * y / W;
+  return {
+    lat: 180 / Math.PI * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n))),
+    lng: ((x / W * 360 - 180 + 540) % 360) - 180
+  };
+}
+
 const fmt = n => String(+n.toFixed(7));
 const llOf = p => fmt(p.lat) + ',' + fmt(p.lng);
 
@@ -219,12 +250,14 @@ if (typeof document !== 'undefined') (function () {
   const $ = id => document.getElementById(id);
   const KEY = 'coordviewer.v2';
   let points = [], index = -1;
+  let cur = null, moved = false;   // cur: いま表示している位置。moved: 地図クリックで動かしたか
 
   function save() {
     try {
       localStorage.setItem(KEY, JSON.stringify({
         text: $('input').value, lngFirst: $('lngFirst').checked, index,
-        type: $('type').value, zoom: $('zoom').value, heading: $('heading').value
+        type: $('type').value, zoom: $('zoom').value, heading: $('heading').value,
+        clickMode: $('clickMode').checked
       }));
     } catch (e) {}
   }
@@ -282,27 +315,42 @@ if (typeof document !== 'undefined') (function () {
     });
     $('prev').disabled = i === 0;
     $('next').disabled = i === points.length - 1;
+    cur = { lat: points[i].lat, lng: points[i].lng };
+    moved = false;
     draw();
     save();
   }
 
-  function draw() {
-    const p = points[index];
-    if (!p) return;
-    const ll = llOf(p);
-    const z = Math.min(21, Math.max(3, +$('zoom').value || 17));
-    const h = (((+$('heading').value || 0) % 360) + 360) % 360;
-    $('map').src = 'https://www.google.com/maps?q=' + ll + '&z=' + z + '&t=' + $('type').value + '&hl=ja&output=embed';
-    $('sv').src  = 'https://www.google.com/maps?layer=c&cbll=' + ll + '&cbp=11,' + h + ',0,0,0&hl=ja&output=svembed';
+  const zoomNow = () => Math.min(21, Math.max(3, Math.round(+$('zoom').value) || 17));
+
+  function drawMap() {
+    if (!cur) return;
+    const ll = llOf(cur);
+    $('map').src = 'https://www.google.com/maps?q=' + ll + '&z=' + zoomNow() + '&t=' + $('type').value + '&hl=ja&output=embed';
     $('mapLink').href = 'https://www.google.com/maps/search/?api=1&query=' + ll;
-    $('svLink').href  = 'https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=' + ll + '&heading=' + h;
-    for (const id of ['map', 'sv', 'mapLink', 'svLink']) $(id).hidden = false;
-    $('mapEmpty').hidden = $('svEmpty').hidden = true;
+    $('pos').textContent = fmt(cur.lat) + ', ' + fmt(cur.lng);
+    $('add').hidden = !moved;
+    $('overlay').hidden = !$('clickMode').checked;
+    $('mapWrap').hidden = $('mapLink').hidden = false;
+    $('mapEmpty').hidden = true;
   }
 
+  function drawSV() {
+    if (!cur) return;
+    const ll = llOf(cur);
+    const h = (((+$('heading').value || 0) % 360) + 360) % 360;
+    $('sv').src  = 'https://www.google.com/maps?layer=c&cbll=' + ll + '&cbp=11,' + h + ',0,0,0&hl=ja&output=svembed';
+    $('svLink').href  = 'https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=' + ll + '&heading=' + h;
+    $('sv').hidden = $('svLink').hidden = false;
+    $('svEmpty').hidden = true;
+  }
+
+  function draw() { drawMap(); drawSV(); }
+
   function clearView() {
-    for (const id of ['map', 'sv', 'mapLink', 'svLink']) $(id).hidden = true;
+    for (const id of ['mapWrap', 'sv', 'mapLink', 'svLink', 'add']) $(id).hidden = true;
     $('map').removeAttribute('src'); $('sv').removeAttribute('src');
+    cur = null; moved = false; $('pos').textContent = '';
     $('mapEmpty').hidden = $('svEmpty').hidden = false;
     $('prev').disabled = $('next').disabled = true;
   }
@@ -315,7 +363,38 @@ if (typeof document !== 'undefined') (function () {
   $('lngFirst').addEventListener('change', () => load(index));
   $('prev').addEventListener('click', () => select(index - 1));
   $('next').addEventListener('click', () => select(index + 1));
-  for (const id of ['type', 'zoom', 'heading']) $(id).addEventListener('change', () => { draw(); save(); });
+  for (const id of ['type', 'zoom']) $(id).addEventListener('change', () => { drawMap(); save(); });
+  $('heading').addEventListener('change', () => { drawSV(); save(); });
+  $('clickMode').addEventListener('change', () => { drawMap(); save(); });   // 地図を既知の中心に戻してから切り替える
+
+  // 地図クリック：クリック位置の座標を計算し、地図とストリートビューをそこへ移動
+  $('overlay').addEventListener('click', e => {
+    if (!cur) return;
+    const r = $('overlay').getBoundingClientRect();
+    const q = offsetToLatLng(cur.lat, cur.lng, zoomNow(), e.clientX - r.left - r.width / 2, e.clientY - r.top - r.height / 2);
+    if (!isFinite(q.lat) || Math.abs(q.lat) > 85) return;
+    cur = q; moved = true;
+    draw();
+  });
+
+  // ホイール：ズーム（連続操作はまとめて1回だけ読み込み直す）
+  let wheelTimer = null;
+  $('overlay').addEventListener('wheel', e => {
+    e.preventDefault();
+    if (!cur || !e.deltaY) return;
+    $('zoom').value = Math.min(21, Math.max(3, zoomNow() + (e.deltaY < 0 ? 1 : -1)));
+    clearTimeout(wheelTimer);
+    wheelTimer = setTimeout(() => { drawMap(); save(); }, 250);
+  }, { passive: false });
+
+  // クリックした位置を地点リストに追加
+  $('add').addEventListener('click', () => {
+    if (!cur) return;
+    const line = $('lngFirst').checked ? fmt(cur.lng) + ', ' + fmt(cur.lat) : fmt(cur.lat) + ', ' + fmt(cur.lng);
+    const t = $('input').value.replace(/\s+$/, '');
+    $('input').value = (t ? t + '\n' : '') + line;
+    load(Number.MAX_SAFE_INTEGER);
+  });
 
   // ↑↓キーで地点を切り替え（入力欄にカーソルがあるときは除く）
   document.addEventListener('keydown', e => {
@@ -333,6 +412,7 @@ if (typeof document !== 'undefined') (function () {
   if (saved.zoom) $('zoom').value = saved.zoom;
   if (saved.heading) $('heading').value = saved.heading;
   $('lngFirst').checked = !!saved.lngFirst;
+  if (saved.clickMode === false) $('clickMode').checked = false;
 
   let fromHash = '';
   try { fromHash = decodeURIComponent(location.hash.slice(1)); } catch (e) {}
