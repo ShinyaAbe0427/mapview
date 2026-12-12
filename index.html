@@ -104,6 +104,16 @@
   .tilejump { flex-basis: 100%; display: flex; gap: 6px; align-items: center; }
   .tilejump input { flex: 1; min-width: 0; padding: 6px 8px; font-size: 13px; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
   .nds .tilejump button { padding: 6px 12px; font-size: 13px; }
+  #ctx {
+    position: fixed; z-index: 10; min-width: 230px; padding: 6px; background: var(--panel); color: var(--text);
+    border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 20px rgba(0, 0, 0, .25); font-size: 13px;
+  }
+  #ctx .item { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 4px 6px; }
+  #ctx .k { color: var(--sub); font-size: 11px; display: block; }
+  #ctx button { padding: 3px 9px; font-size: 12px; white-space: nowrap; }
+  #ctx hr { border: 0; border-top: 1px solid var(--line); margin: 5px 0; }
+  #ctx .wide { width: 100%; text-align: left; border: 0; padding: 6px; background: none; }
+  #ctx .wide:hover { background: var(--active); }
   #pin {
     position: absolute; left: 50%; top: 50%; width: 28px; height: 40px; pointer-events: none;
     transform: translate(calc(-50% + var(--px, 0px) + var(--sx)), calc(-100% + var(--py, 0px) + var(--sy)));
@@ -225,6 +235,19 @@
     <iframe id="sv" title="ストリートビュー" hidden referrerpolicy="no-referrer-when-downgrade" allowfullscreen></iframe>
   </section>
 </main>
+
+<div id="ctx" role="menu" hidden>
+  <div class="item">
+    <span><span class="k">座標（緯度, 経度）</span><span id="ctxPos" class="mono"></span></span>
+    <button class="copy" type="button" data-src="ctxPos">コピー</button>
+  </div>
+  <div class="item">
+    <span><span class="k" id="ctxTileLabel">タイルID</span><span id="ctxTile" class="mono"></span></span>
+    <button class="copy" type="button" data-src="ctxTile">コピー</button>
+  </div>
+  <hr>
+  <button class="wide" type="button" id="ctxMove">ここへピンを移動</button>
+</div>
 
 <script>
 // ---- 座標の読み取り -------------------------------------------------
@@ -681,7 +704,7 @@ if (typeof document !== 'undefined') (function () {
 
   ov.addEventListener('pointerdown', e => {
     if (!cur || e.button !== 0) return;
-    drag = { x: e.clientX, y: e.clientY, dx: 0, dy: 0, moving: false };
+    drag = { x: e.clientX, y: e.clientY, dx: 0, dy: 0, moving: false, skip: justClosed };
     ov.setPointerCapture(e.pointerId);
   });
   ov.addEventListener('pointermove', e => {
@@ -707,7 +730,7 @@ if (typeof document !== 'undefined') (function () {
       drawMap();                               // 読み込みが終わったら位置ずらしを解除（load イベント）
       clearTimeout(resetTimer);
       resetTimer = setTimeout(resetShift, 4000);   // 読み込み完了を検知できなかった場合の保険
-    } else if (e.type === 'pointerup') {
+    } else if (e.type === 'pointerup' && !d.skip) {   // 右クリックメニューを閉じるためのクリックでは移動しない
       const q = offsetToLatLng(center.lat, center.lng, zoomNow(), e.clientX - r.left - r.width / 2, e.clientY - r.top - r.height / 2);
       if (!isFinite(q.lat) || Math.abs(q.lat) > 85) return;
       cur = q; moved = true;
@@ -716,6 +739,41 @@ if (typeof document !== 'undefined') (function () {
   };
   ov.addEventListener('pointerup', endDrag);
   ov.addEventListener('pointercancel', endDrag);
+
+  // 右クリック：その場所の座標とタイルIDを表示（コピー可）
+  const ctx = $('ctx');
+  let ctxPoint = null, justClosed = false;
+  const closeCtx = () => { ctx.hidden = true; ctxPoint = null; };
+  ov.addEventListener('contextmenu', e => {
+    e.preventDefault();
+    if (!cur || !center) return;
+    const r = ov.getBoundingClientRect();
+    const q = offsetToLatLng(center.lat, center.lng, zoomNow(), e.clientX - r.left - r.width / 2, e.clientY - r.top - r.height / 2);
+    if (!isFinite(q.lat) || Math.abs(q.lat) > 85) return;
+    ctxPoint = q;
+    const L = +$('ndsLevel').value;
+    $('ctxPos').textContent = fmt(q.lat) + ', ' + fmt(q.lng);
+    $('ctxTileLabel').textContent = 'タイルID（レベル' + L + '）';
+    $('ctxTile').textContent = ndsTile(q.lat, q.lng, L).packed;
+    ctx.hidden = false;
+    const m = ctx.getBoundingClientRect();              // 画面からはみ出さない位置に出す
+    ctx.style.left = Math.max(4, Math.min(e.clientX, window.innerWidth - m.width - 4)) + 'px';
+    ctx.style.top = Math.max(4, Math.min(e.clientY, window.innerHeight - m.height - 4)) + 'px';
+  });
+  $('ctxMove').addEventListener('click', () => {
+    if (!ctxPoint) return;
+    cur = ctxPoint; moved = true;
+    closeCtx();
+    draw();
+  });
+  document.addEventListener('pointerdown', e => {
+    justClosed = !ctx.hidden && !ctx.contains(e.target);
+    if (justClosed) closeCtx();
+  }, true);
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') closeCtx(); });
+  window.addEventListener('resize', closeCtx);
+  window.addEventListener('blur', closeCtx);
+  ctx.addEventListener('contextmenu', e => e.preventDefault());
 
   $('recenter').addEventListener('click', () => { if (cur) { center = { lat: cur.lat, lng: cur.lng }; drawMap(); } });
 
@@ -751,7 +809,7 @@ if (typeof document !== 'undefined') (function () {
   }
   for (const btn of document.querySelectorAll('button.copy')) {
     btn.addEventListener('click', async () => {
-      const text = btn.previousElementSibling.textContent;
+      const text = (btn.dataset.src ? $(btn.dataset.src) : btn.previousElementSibling).textContent;
       if (!text) return;
       const ok = await copyText(text);
       btn.textContent = ok ? 'コピーしました' : 'コピーできませんでした';
