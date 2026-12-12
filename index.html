@@ -95,6 +95,12 @@
   #overlay.dragging { cursor: grabbing; }
   .mapwrap { --sx: 0px; --sy: 0px; }               /* ドラッグ中の一時的な位置ずらし */
   .mapwrap iframe { transform: translate(var(--sx), var(--sy)); }
+  #grid { position: absolute; left: 0; top: 0; width: 100%; height: 100%; pointer-events: none; transform: translate(var(--sx), var(--sy)); }
+  .nds { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; margin-top: 8px; }
+  .nds select { padding: 5px 6px; }
+  .nds button { padding: 2px 8px; font-size: 12px; }
+  #ndsInfo { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; font-size: 12px; color: var(--sub); }
+  #ndsNote { flex-basis: 100%; font-size: 12px; color: var(--error); }
   #pin {
     position: absolute; left: 50%; top: 50%; width: 28px; height: 40px; pointer-events: none;
     transform: translate(calc(-50% + var(--px, 0px) + var(--sx)), calc(-100% + var(--py, 0px) + var(--sy)));
@@ -155,6 +161,18 @@
     </label>
     <label>ズーム <input class="num" id="zoom" type="number" min="3" max="21" value="17"></label>
     <label title="0=北 90=東 180=南 270=西">向き <input class="num" id="heading" type="number" min="0" max="359" value="0">°</label>
+    <div class="nds" style="flex-basis:100%">
+      <label title="NDS.Live のタイル境界とパックドタイルIDを地図に重ねて表示します（「クリックで移動」がオンのときのみ）">
+        <input type="checkbox" id="ndsOn"> NDSタイル枠
+      </label>
+      <label>レベル <select id="ndsLevel"></select></label>
+      <div id="ndsInfo" hidden>
+        <span>ピン位置のタイルID</span>
+        <span id="ndsId" class="pos mono"></span>
+        <button class="copy" type="button" title="タイルIDをコピー">コピー</button>
+      </div>
+      <div id="ndsNote" hidden></div>
+    </div>
   </div>
 </aside>
 <div class="split" id="splitSide" title="ドラッグで左側の幅を変更（ダブルクリックで元に戻す）"></div>
@@ -177,6 +195,7 @@
     <div class="placeholder" id="mapEmpty">地点を選ぶと、ここに地図が表示されます</div>
     <div class="mapwrap" id="mapWrap" hidden>
       <iframe id="map" title="地図" referrerpolicy="no-referrer-when-downgrade" allowfullscreen></iframe>
+      <canvas id="grid" aria-hidden="true"></canvas>
       <div id="overlay"></div>
       <svg id="pin" viewBox="0 0 28 40" aria-hidden="true">
         <path d="M14 39.5C14 39.5 1 23 1 14A13 13 0 0 1 27 14C27 23 14 39.5 14 39.5Z" fill="#e53935" stroke="#8e1b18" stroke-width="1"/>
@@ -288,6 +307,32 @@ function latLngToOffset(clat, clng, z, lat, lng) {
   return { dx: dl / 360 * W, dy: my(lat) - my(clat) };
 }
 
+// ---- NDS.Live のタイル -----------------------------------------------
+// 仕様（公開）: https://nds.live/specs/tiling-and-coordinates
+//  ・座標は 360° = 2^32 の整数（経度 x は32ビット、緯度 y は31ビット）
+//  ・モートン符号 c = x31 y30 x30 … y0 x0。レベル k のタイル番号は c の上位 2k+1 ビット
+//  ・パックドタイルID = 2^(16+k) + タイル番号
+//  ・レベル k のタイルは一辺 180/2^k 度。南西の角が基準
+function ndsTile(lat, lng, level) {
+  const size = 180 / Math.pow(2, level);
+  lng = ((lng % 360) + 540) % 360 - 180;
+  lat = Math.min(Math.max(lat, -90), 90 - 1e-12);
+  const ix = Math.floor(lng / size);                    // 経度方向の番号（符号つき）
+  const iy = level === 0 ? 0 : Math.floor(lat / size);  // 緯度方向の番号（符号つき）
+  const nx = Math.pow(2, level + 1), ny = Math.pow(2, level);
+  let X = ((ix % nx) + nx) % nx;                        // 2の補数表現（level+1 ビット）
+  let Y = ((iy % ny) + ny) % ny;                        // 2の補数表現（level ビット）
+  let tile = 0, w = 1;
+  for (let i = 0; i <= level; i++) {                    // x を偶数ビット、y を奇数ビットに交互に並べる
+    tile += (X % 2) * w + (Y % 2) * w * 2;
+    X = Math.floor(X / 2); Y = Math.floor(Y / 2); w *= 4;
+  }
+  return {
+    level, tile, packed: Math.pow(2, 16 + level) + tile,
+    west: ix * size, south: level === 0 ? -90 : iy * size, size
+  };
+}
+
 const fmt = n => String(+n.toFixed(7));
 const llOf = p => fmt(p.lat) + ',' + fmt(p.lng);
 
@@ -305,7 +350,8 @@ if (typeof document !== 'undefined') (function () {
       localStorage.setItem(KEY, JSON.stringify({
         text: $('input').value, lngFirst: $('lngFirst').checked, index,
         type: $('type').value, zoom: $('zoom').value, heading: $('heading').value,
-        clickMode: $('clickMode').checked, sizes
+        clickMode: $('clickMode').checked, sizes,
+        nds: { on: $('ndsOn').checked, level: +$('ndsLevel').value }
       }));
     } catch (e) {}
   }
@@ -387,6 +433,64 @@ if (typeof document !== 'undefined') (function () {
     const o = latLngToOffset(center.lat, center.lng, zoomNow(), cur.lat, cur.lng);
     $('pin').style.setProperty('--px', o.dx.toFixed(1) + 'px');
     $('pin').style.setProperty('--py', o.dy.toFixed(1) + 'px');
+    drawGrid();
+  }
+
+  // NDSタイルの枠とIDを、地図の上に重ねたキャンバスに描く
+  function drawGrid() {
+    const cv = $('grid'), L = +$('ndsLevel').value;
+    const enabled = $('ndsOn').checked && !!cur && !!center;
+    const on = enabled && $('clickMode').checked;
+    cv.style.display = on ? '' : 'none';
+    $('ndsInfo').hidden = !enabled;
+    $('ndsNote').hidden = true;
+    if (enabled) $('ndsId').textContent = ndsTile(cur.lat, cur.lng, L).packed;
+    if (enabled && !on) { $('ndsNote').textContent = '枠は「クリックで移動」がオンのときだけ表示されます'; $('ndsNote').hidden = false; }
+    if (!on) return;
+
+    const r = $('mapWrap').getBoundingClientRect(), w = r.width, h = r.height, dpr = window.devicePixelRatio || 1;
+    if (!w || !h) return;
+    cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+    const g = cv.getContext('2d');
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.clearRect(0, 0, w, h);
+
+    const z = zoomNow(), W = 256 * Math.pow(2, z), size = 180 / Math.pow(2, L), MAXLAT = 85.0511;
+    const px = lng => w / 2 + (lng - center.lng) / 360 * W;   // 経度 → 画面のx（中心の経度から折り返さずに数える）
+    const py = lat => h / 2 + latLngToOffset(center.lat, center.lng, z, Math.min(Math.max(lat, -MAXLAT), MAXLAT), center.lng).dy;
+    const half = Math.min(w / W * 180, 180);
+    const north = offsetToLatLng(center.lat, center.lng, z, 0, -h / 2).lat;
+    const south = offsetToLatLng(center.lat, center.lng, z, 0, h / 2).lat;
+    const i0 = Math.floor((center.lng - half) / size), i1 = Math.floor((center.lng + half) / size);
+    const j0 = Math.floor((Math.max(south, -90) + 90) / size), j1 = Math.floor((Math.min(north, 90 - 1e-9) + 90) / size);
+    if (i1 - i0 > 80 || j1 - j0 > 80) {
+      $('ndsNote').textContent = 'タイルが細かすぎるため枠を省略しています（地図を拡大するか、レベルを下げてください）';
+      $('ndsNote').hidden = false;
+      return;
+    }
+
+    // 枠線（白い縁取り＋濃い線で、標準地図でも航空写真でも見えるように）
+    const lines = new Path2D();
+    for (let i = i0; i <= i1 + 1; i++) { const x = Math.round(px(i * size)) + 0.5; lines.moveTo(x, 0); lines.lineTo(x, h); }
+    for (let j = j0; j <= j1 + 1; j++) {
+      const lat = -90 + j * size;
+      if (lat < -90 || lat > 90) continue;
+      const y = Math.round(py(lat)) + 0.5; lines.moveTo(0, y); lines.lineTo(w, y);
+    }
+    g.lineWidth = 4; g.strokeStyle = 'rgba(255,255,255,.75)'; g.stroke(lines);
+    g.lineWidth = 1.5; g.strokeStyle = '#c2185b'; g.stroke(lines);
+
+    // タイルID（各タイルの、画面に見えている部分の左上に書く）
+    g.font = '600 12px ui-monospace, Consolas, monospace';
+    g.textBaseline = 'top'; g.lineJoin = 'round';
+    for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) {
+      const left = Math.max(px(i * size), 0), right = Math.min(px((i + 1) * size), w);
+      const top = Math.max(py(-90 + (j + 1) * size), 0), bottom = Math.min(py(-90 + j * size), h);
+      if (right - left < 84 || bottom - top < 22) continue;
+      const id = String(ndsTile(-90 + (j + 0.5) * size, (i + 0.5) * size, L).packed);
+      g.lineWidth = 4; g.strokeStyle = 'rgba(255,255,255,.9)'; g.strokeText(id, left + 6, top + 6);
+      g.fillStyle = '#880e4f'; g.fillText(id, left + 6, top + 6);
+    }
   }
 
   const posText = () => fmt(cur.lat) + ', ' + fmt(cur.lng);
@@ -448,6 +552,12 @@ if (typeof document !== 'undefined') (function () {
     $('mapEmpty').hidden = $('svEmpty').hidden = false;
     $('prev').disabled = $('next').disabled = true;
   }
+
+  // ---- NDSタイル枠の設定 ----
+  for (let k = 0; k <= 15; k++) $('ndsLevel').add(new Option(k, k));
+  $('ndsLevel').value = 14;
+  $('ndsOn').addEventListener('change', () => { drawGrid(); save(); });
+  $('ndsLevel').addEventListener('change', () => { drawGrid(); save(); });
 
   // ---- 境界線のドラッグ ----
   const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), Math.max(lo, hi));
@@ -621,6 +731,7 @@ if (typeof document !== 'undefined') (function () {
   if (saved.heading) $('heading').value = saved.heading;
   $('lngFirst').checked = !!saved.lngFirst;
   if (saved.clickMode === false) $('clickMode').checked = false;
+  if (saved.nds) { $('ndsOn').checked = !!saved.nds.on; if (saved.nds.level >= 0 && saved.nds.level <= 15) $('ndsLevel').value = saved.nds.level; }
 
   let fromHash = '';
   try { fromHash = decodeURIComponent(location.hash.slice(1)); } catch (e) {}
