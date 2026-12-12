@@ -19,6 +19,7 @@
   }
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
+  .ghost { visibility: hidden; }   /* 場所は確保したまま見えなくする（出し入れで地図がずれないように） */
   html, body { height: 100%; margin: 0; }
   body {
     display: grid; grid-template-columns: 300px minmax(0, 1fr);
@@ -79,8 +80,9 @@
   .bar a { color: var(--accent); text-decoration: none; }
   .bar a:hover { text-decoration: underline; }
   iframe { flex: 1; width: 100%; border: 0; background: var(--bg); }
-  .mapwrap { flex: 1; min-height: 0; position: relative; display: flex; }
-  #overlay { position: absolute; inset: 0; cursor: crosshair; }
+  .mapwrap { flex: 1; min-height: 0; position: relative; display: flex; overflow: hidden; }
+  #overlay { position: absolute; inset: 0; cursor: crosshair; touch-action: none; }
+  #overlay.dragging { cursor: grabbing; }
   .bar .tools { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; min-width: 0; }
   .bar button { padding: 2px 8px; font-size: 12px; }
   .pos { color: var(--text); user-select: all; }
@@ -141,19 +143,20 @@
     <div class="bar">
       <span class="tools">
         <span>地図</span>
-        <label title="オン：地図をクリックした場所へストリートビューを移動します（ホイールでズーム）&#10;オフ：Googleマップ本来の操作（ドラッグで移動など）ができます">
+        <label title="オン：クリックした場所へストリートビューを移動（ドラッグで地図を移動、ホイールでズーム）&#10;オフ：Googleマップ本来の操作になります">
           <input type="checkbox" id="clickMode" checked> クリックで移動
         </label>
         <span id="pos" class="pos mono" title="いま表示している座標（緯度, 経度）"></span>
         <button class="copy" type="button" hidden title="座標をコピー">コピー</button>
-        <button id="add" type="button" hidden title="クリックした位置を地点リストの末尾に追加します">＋ リストに追加</button>
+        <button id="recenter" type="button" class="ghost" title="赤いピンの位置を地図の中央に戻します">ピンを中央に</button>
+        <button id="add" type="button" class="ghost" title="クリックした位置を地点リストの末尾に追加します">＋ リストに追加</button>
       </span>
       <a id="mapLink" target="_blank" rel="noopener" hidden>Googleマップで開く ↗</a>
     </div>
     <div class="placeholder" id="mapEmpty">地点を選ぶと、ここに地図が表示されます</div>
     <div class="mapwrap" id="mapWrap" hidden>
       <iframe id="map" title="地図" referrerpolicy="no-referrer-when-downgrade" allowfullscreen></iframe>
-      <div id="overlay" title="クリックした場所へストリートビューを移動"></div>
+      <div id="overlay"></div>
     </div>
   </section>
   <section>
@@ -258,7 +261,8 @@ if (typeof document !== 'undefined') (function () {
   const $ = id => document.getElementById(id);
   const KEY = 'coordviewer.v2';
   let points = [], index = -1;
-  let cur = null, moved = false;   // cur: いま表示している位置。moved: 地図クリックで動かしたか
+  let cur = null, moved = false;   // cur: いま表示している位置（赤いピン）。moved: 地図クリックで動かしたか
+  let center = null;               // 地図の中心。ドラッグするとピンから離れる
 
   function save() {
     try {
@@ -324,6 +328,7 @@ if (typeof document !== 'undefined') (function () {
     $('prev').disabled = i === 0;
     $('next').disabled = i === points.length - 1;
     cur = { lat: points[i].lat, lng: points[i].lng };
+    center = { lat: cur.lat, lng: cur.lng };
     moved = false;
     draw();
     save();
@@ -336,11 +341,13 @@ if (typeof document !== 'undefined') (function () {
   function drawMap() {
     if (!cur) return;
     const ll = llOf(cur);
-    $('map').src = 'https://www.google.com/maps?q=' + ll + '&z=' + zoomNow() + '&t=' + $('type').value + '&hl=ja&output=embed';
+    if (!center) center = { lat: cur.lat, lng: cur.lng };
+    $('map').src = 'https://www.google.com/maps?q=' + ll + '&ll=' + llOf(center) + '&z=' + zoomNow() + '&t=' + $('type').value + '&hl=ja&output=embed';
     $('mapLink').href = 'https://www.google.com/maps/search/?api=1&query=' + ll;
     $('pos').textContent = posText();
     $('pos').nextElementSibling.hidden = false;
-    $('add').hidden = !moved;
+    $('add').classList.toggle('ghost', !moved);
+    $('recenter').classList.toggle('ghost', llOf(center) === ll);
     $('overlay').hidden = !$('clickMode').checked;
     $('mapWrap').hidden = $('mapLink').hidden = false;
     $('mapEmpty').hidden = true;
@@ -361,9 +368,10 @@ if (typeof document !== 'undefined') (function () {
   function draw() { drawMap(); drawSV(); }
 
   function clearView() {
-    for (const id of ['mapWrap', 'sv', 'mapLink', 'svLink', 'add']) $(id).hidden = true;
+    for (const id of ['mapWrap', 'sv', 'mapLink', 'svLink']) $(id).hidden = true;
+    for (const id of ['add', 'recenter']) $(id).classList.add('ghost');
     $('map').removeAttribute('src'); $('sv').removeAttribute('src');
-    cur = null; moved = false;
+    cur = null; center = null; moved = false;
     for (const id of ['pos', 'svPos']) { $(id).textContent = ''; $(id).nextElementSibling.hidden = true; }
     $('mapEmpty').hidden = $('svEmpty').hidden = false;
     $('prev').disabled = $('next').disabled = true;
@@ -381,15 +389,51 @@ if (typeof document !== 'undefined') (function () {
   $('heading').addEventListener('change', () => { drawSV(); save(); });
   $('clickMode').addEventListener('change', () => { drawMap(); save(); });   // 地図を既知の中心に戻してから切り替える
 
-  // 地図クリック：クリック位置の座標を計算し、地図とストリートビューをそこへ移動
-  $('overlay').addEventListener('click', e => {
-    if (!cur) return;
-    const r = $('overlay').getBoundingClientRect();
-    const q = offsetToLatLng(cur.lat, cur.lng, zoomNow(), e.clientX - r.left - r.width / 2, e.clientY - r.top - r.height / 2);
-    if (!isFinite(q.lat) || Math.abs(q.lat) > 85) return;
-    cur = q; moved = true;
-    draw();
+  // 地図の操作：クリック＝その場所へストリートビューを移動、ドラッグ＝地図を移動
+  // （地図は別サイトの枠なので、上に重ねた透明な板で操作を受け取り、中心座標とズームから位置を計算する）
+  const ov = $('overlay'), frame = $('map');
+  let drag = null, resetTimer = null;
+  const resetShift = () => { clearTimeout(resetTimer); frame.style.transform = ''; };
+  frame.addEventListener('load', resetShift);
+
+  ov.addEventListener('pointerdown', e => {
+    if (!cur || e.button !== 0) return;
+    drag = { x: e.clientX, y: e.clientY, dx: 0, dy: 0, moving: false };
+    ov.setPointerCapture(e.pointerId);
   });
+  ov.addEventListener('pointermove', e => {
+    if (!drag) return;
+    drag.dx = e.clientX - drag.x; drag.dy = e.clientY - drag.y;
+    if (!drag.moving && Math.hypot(drag.dx, drag.dy) < 5) return;   // 5px未満はクリック扱い
+    drag.moving = true;
+    ov.classList.add('dragging');
+    frame.style.transform = 'translate(' + drag.dx + 'px,' + drag.dy + 'px)';
+  });
+  const endDrag = e => {
+    if (!drag) return;
+    const d = drag; drag = null;
+    ov.classList.remove('dragging');
+    const r = ov.getBoundingClientRect();
+    if (d.moving) {
+      if (e.type === 'pointercancel') { resetShift(); return; }
+      // 地図を (dx, dy) 動かした ＝ 中心は逆方向へ移動
+      const c = offsetToLatLng(center.lat, center.lng, zoomNow(), -d.dx, -d.dy);
+      if (!isFinite(c.lat) || Math.abs(c.lat) > 85) { resetShift(); return; }
+      center = c;
+      drawMap();                               // 読み込みが終わったら位置ずらしを解除（load イベント）
+      clearTimeout(resetTimer);
+      resetTimer = setTimeout(resetShift, 4000);   // 読み込み完了を検知できなかった場合の保険
+    } else if (e.type === 'pointerup') {
+      const q = offsetToLatLng(center.lat, center.lng, zoomNow(), e.clientX - r.left - r.width / 2, e.clientY - r.top - r.height / 2);
+      if (!isFinite(q.lat) || Math.abs(q.lat) > 85) return;
+      cur = q; moved = true;
+      draw();
+    }
+  };
+  ov.addEventListener('pointerup', endDrag);
+  ov.addEventListener('pointercancel', endDrag);
+
+  $('recenter').addEventListener('click', () => { if (cur) { center = { lat: cur.lat, lng: cur.lng }; drawMap(); } });
 
   // ホイール：ズーム（連続操作はまとめて1回だけ読み込み直す）
   let wheelTimer = null;
