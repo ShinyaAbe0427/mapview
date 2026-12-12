@@ -167,7 +167,7 @@
       </label>
       <label>レベル <select id="ndsLevel"></select></label>
       <div id="ndsInfo" hidden>
-        <span>ピン位置のタイルID</span>
+        <span title="上の「レベル」で選んだレベルでのパックドタイルID">ピン位置のタイルID</span>
         <span id="ndsId" class="pos mono"></span>
         <button class="copy" type="button" title="タイルIDをコピー">コピー</button>
       </div>
@@ -442,9 +442,10 @@ if (typeof document !== 'undefined') (function () {
     const enabled = $('ndsOn').checked && !!cur && !!center;
     const on = enabled && $('clickMode').checked;
     cv.style.display = on ? '' : 'none';
-    $('ndsInfo').hidden = !enabled;
+    // ピン位置のタイルIDは、枠の表示とは関係なく常に出す
+    $('ndsInfo').hidden = !cur;
     $('ndsNote').hidden = true;
-    if (enabled) $('ndsId').textContent = ndsTile(cur.lat, cur.lng, L).packed;
+    if (cur) $('ndsId').textContent = ndsTile(cur.lat, cur.lng, L).packed;
     if (enabled && !on) { $('ndsNote').textContent = '枠は「クリックで移動」がオンのときだけ表示されます'; $('ndsNote').hidden = false; }
     if (!on) return;
 
