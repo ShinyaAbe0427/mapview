@@ -83,6 +83,13 @@
   .mapwrap { flex: 1; min-height: 0; position: relative; display: flex; overflow: hidden; }
   #overlay { position: absolute; inset: 0; cursor: crosshair; touch-action: none; }
   #overlay.dragging { cursor: grabbing; }
+  .mapwrap { --sx: 0px; --sy: 0px; }               /* ドラッグ中の一時的な位置ずらし */
+  .mapwrap iframe { transform: translate(var(--sx), var(--sy)); }
+  #pin {
+    position: absolute; left: 50%; top: 50%; width: 28px; height: 40px; pointer-events: none;
+    transform: translate(calc(-50% + var(--px, 0px) + var(--sx)), calc(-100% + var(--py, 0px) + var(--sy)));
+    filter: drop-shadow(0 2px 2px rgba(0, 0, 0, .35));
+  }
   .bar .tools { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; min-width: 0; }
   .bar button { padding: 2px 8px; font-size: 12px; }
   .pos { color: var(--text); user-select: all; }
@@ -157,6 +164,10 @@
     <div class="mapwrap" id="mapWrap" hidden>
       <iframe id="map" title="地図" referrerpolicy="no-referrer-when-downgrade" allowfullscreen></iframe>
       <div id="overlay"></div>
+      <svg id="pin" viewBox="0 0 28 40" aria-hidden="true">
+        <path d="M14 39.5C14 39.5 1 23 1 14A13 13 0 0 1 27 14C27 23 14 39.5 14 39.5Z" fill="#e53935" stroke="#8e1b18" stroke-width="1"/>
+        <circle cx="14" cy="14" r="4.5" fill="#7a1512"/>
+      </svg>
     </div>
   </section>
   <section>
@@ -253,6 +264,15 @@ function offsetToLatLng(lat, lng, z, dx, dy) {
   };
 }
 
+// 逆向き：地図の中心 (clat, clng)・ズーム z のとき、地点 (lat, lng) が中心から何ピクセル離れているか
+function latLngToOffset(clat, clng, z, lat, lng) {
+  const W = 256 * Math.pow(2, z);
+  const my = d => { const s = Math.sin(d * Math.PI / 180); return (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * W; };
+  let dl = lng - clng;
+  dl = ((dl + 540) % 360) - 180;
+  return { dx: dl / 360 * W, dy: my(lat) - my(clat) };
+}
+
 const fmt = n => String(+n.toFixed(7));
 const llOf = p => fmt(p.lat) + ',' + fmt(p.lng);
 
@@ -336,18 +356,33 @@ if (typeof document !== 'undefined') (function () {
 
   const zoomNow = () => Math.min(21, Math.max(3, Math.round(+$('zoom').value) || 17));
 
+  let shifted = false;   // ドラッグ後、新しい地図の読み込みが終わるまで true
+  function placePin() {
+    if (!cur || !center) return;
+    const o = latLngToOffset(center.lat, center.lng, zoomNow(), cur.lat, cur.lng);
+    $('pin').style.setProperty('--px', o.dx.toFixed(1) + 'px');
+    $('pin').style.setProperty('--py', o.dy.toFixed(1) + 'px');
+  }
+
   const posText = () => fmt(cur.lat) + ', ' + fmt(cur.lng);
 
   function drawMap() {
     if (!cur) return;
     const ll = llOf(cur);
     if (!center) center = { lat: cur.lat, lng: cur.lng };
-    $('map').src = 'https://www.google.com/maps?q=' + ll + '&ll=' + llOf(center) + '&z=' + zoomNow() + '&t=' + $('type').value + '&hl=ja&output=embed';
+    const clickMode = $('clickMode').checked;
+    // クリックで移動オン：中心だけを指定し、ピンはこちらで描く（Googleのピンと中心を同時に指定すると中心がずれるため）
+    // オフ：Googleのピンを地点に立てる（Googleマップ本来の操作）
+    if (!clickMode) center = { lat: cur.lat, lng: cur.lng };
+    $('map').src = 'https://www.google.com/maps?' + (clickMode ? 'll=' + llOf(center) : 'q=' + ll)
+                 + '&z=' + zoomNow() + '&t=' + $('type').value + '&hl=ja&output=embed';
+    $('pin').style.display = clickMode ? '' : 'none';
+    if (!shifted) placePin();
     $('mapLink').href = 'https://www.google.com/maps/search/?api=1&query=' + ll;
     $('pos').textContent = posText();
     $('pos').nextElementSibling.hidden = false;
     $('add').classList.toggle('ghost', !moved);
-    $('recenter').classList.toggle('ghost', llOf(center) === ll);
+    $('recenter').classList.toggle('ghost', !clickMode || llOf(center) === ll);
     $('overlay').hidden = !$('clickMode').checked;
     $('mapWrap').hidden = $('mapLink').hidden = false;
     $('mapEmpty').hidden = true;
@@ -391,9 +426,10 @@ if (typeof document !== 'undefined') (function () {
 
   // 地図の操作：クリック＝その場所へストリートビューを移動、ドラッグ＝地図を移動
   // （地図は別サイトの枠なので、上に重ねた透明な板で操作を受け取り、中心座標とズームから位置を計算する）
-  const ov = $('overlay'), frame = $('map');
+  const ov = $('overlay'), frame = $('map'), wrap = $('mapWrap');
   let drag = null, resetTimer = null;
-  const resetShift = () => { clearTimeout(resetTimer); frame.style.transform = ''; };
+  const setShift = (x, y) => { wrap.style.setProperty('--sx', x + 'px'); wrap.style.setProperty('--sy', y + 'px'); };
+  const resetShift = () => { clearTimeout(resetTimer); shifted = false; setShift(0, 0); placePin(); };
   frame.addEventListener('load', resetShift);
 
   ov.addEventListener('pointerdown', e => {
@@ -407,7 +443,8 @@ if (typeof document !== 'undefined') (function () {
     if (!drag.moving && Math.hypot(drag.dx, drag.dy) < 5) return;   // 5px未満はクリック扱い
     drag.moving = true;
     ov.classList.add('dragging');
-    frame.style.transform = 'translate(' + drag.dx + 'px,' + drag.dy + 'px)';
+    shifted = true;
+    setShift(drag.dx, drag.dy);
   });
   const endDrag = e => {
     if (!drag) return;
