@@ -283,6 +283,7 @@ if (typeof document !== 'undefined') (function () {
   const KEY = 'coordviewer.v2';
   let points = [], index = -1;
   let cur = null, moved = false;   // cur: いま表示している位置（赤いピン）。moved: 地図クリックで動かしたか
+  const DEFAULT_POS = { lat: 35.681236, lng: 139.767125, label: '東京駅' };   // 座標が何もないときに表示する場所
   let center = null;               // 地図の中心。ドラッグするとピンから離れる
 
   function save() {
@@ -307,11 +308,11 @@ if (typeof document !== 'undefined') (function () {
     const notes = [];
     if (r.badLines.length) notes.push('読み取れなかった行: ' + r.badLines.join(', '));
     if (points.some(p => p.swapped)) notes.push('緯度が範囲外の行は「経度, 緯度」とみなして入れ替えました');
-    if (!points.length && !r.badLines.length) notes.push('座標を入力してください');
-    setMsg(notes.join('\n'), r.badLines.length > 0 || !points.length);
+    if (!points.length) notes.push('表示できる座標がないため、' + DEFAULT_POS.label + 'を表示しています');
+    setMsg(notes.join('\n'), r.badLines.length > 0);
     renderList();
     if (points.length) select(Math.min(Math.max(keepIndex || 0, 0), points.length - 1));
-    else { index = -1; clearView(); save(); }
+    else { showDefault(); save(); }
   }
 
   function renderList() {
@@ -402,6 +403,16 @@ if (typeof document !== 'undefined') (function () {
   }
 
   function draw() { drawMap(); drawSV(); }
+
+  // 座標が何もないとき：既定の場所（東京駅）を表示する。リストには入れない
+  function showDefault() {
+    index = -1;
+    cur = { lat: DEFAULT_POS.lat, lng: DEFAULT_POS.lng };
+    center = { lat: cur.lat, lng: cur.lng };
+    moved = false;
+    $('prev').disabled = $('next').disabled = true;
+    draw();
+  }
 
   function clearView() {
     for (const id of ['mapWrap', 'sv', 'mapLink', 'svLink']) $(id).hidden = true;
@@ -552,6 +563,8 @@ if (typeof document !== 'undefined') (function () {
     $('input').value = saved.text;
     load(saved.index);
   } else {
+    showDefault();
+    setMsg('座標が未入力のため、' + DEFAULT_POS.label + 'を表示しています');
     $('input').focus();
   }
 })();
