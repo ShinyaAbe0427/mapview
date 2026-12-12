@@ -127,9 +127,9 @@
 <body>
 <aside>
   <div>
-    <label class="field-label" for="input">座標（1行に1地点）</label>
+    <label class="field-label" for="input">座標 または NDSタイルID（1行に1地点）</label>
     <textarea id="input" class="mono" spellcheck="false" autocomplete="off"
-      placeholder="35.1709, 136.8815&#10;35.6812, 139.7671 東京駅&#10;GoogleマップのURLも可"></textarea>
+      placeholder="35.1709, 136.8815&#10;35.6812, 139.7671 東京駅&#10;1168231851（NDSタイルID）&#10;GoogleマップのURLも可"></textarea>
   </div>
   <div class="row between">
     <button class="primary" id="load" type="button" title="Ctrl+Enter でも実行できます">表示</button>
@@ -258,7 +258,15 @@ function parseLine(raw, lngFirst) {
 
   // 10進数 2つ（区切りはカンマ・空白・タブなど）。前後の文字は地点名として扱う
   m = s.match(new RegExp('^(.*?)(' + NUM + ')\\s*[,\\s;/]\\s*(' + NUM + ')(.*)$'));
-  if (!m) return null;
+  if (!m) {
+    // 整数が1つだけの行は NDS のパックドタイルIDとみなし、そのタイルの中央を地点にする
+    // （IDは行の先頭か末尾に置く。前後の文字は地点名として扱う）
+    const t = s.match(/^()([-+]?\d+)(?:[\s,:：]+(.*))?$/) || s.match(/^(.*?)[\s,:：]+([-+]?\d+)()$/);
+    const tile = t ? ndsTileFromId(+t[2]) : null;
+    if (!tile) return null;
+    return { lat: tile.lat, lng: tile.lng, swapped: false, tile,
+             name: cleanName((t[1] || '') + ' ' + (t[3] || '')) || 'タイル ' + tile.packed + '（L' + tile.level + '）' };
+  }
   const name = cleanName(m[1] + ' ' + m[4]);
   return lngFirst ? finish(+m[3], +m[2], false, name) : finish(+m[2], +m[3], true, name);
 }
@@ -331,6 +339,27 @@ function ndsTile(lat, lng, level) {
     level, tile, packed: Math.pow(2, 16 + level) + tile,
     west: ix * size, south: level === 0 ? -90 : iy * size, size
   };
+}
+
+// 逆向き：パックドタイルID → レベルとタイルの範囲・中央。IDとして成り立たない値は null
+function ndsTileFromId(id) {
+  if (!Number.isInteger(id)) return null;
+  if (id < 0) id += 4294967296;                         // 32ビット符号つきで負に見える値（レベル15）も受け付ける
+  if (id < 65536 || id > 4294967295) return null;
+  const level = Math.floor(Math.log2(id)) - 16;         // 最上位の1のビット位置がレベルを表す
+  let tile = id - Math.pow(2, 16 + level);
+  let X = 0, Y = 0, w = 1;
+  for (let i = 0; i <= level; i++) {                    // 偶数ビット → x、奇数ビット → y に戻す
+    X += (tile % 2) * w; tile = Math.floor(tile / 2);
+    Y += (tile % 2) * w; tile = Math.floor(tile / 2);
+    w *= 2;
+  }
+  const size = 180 / Math.pow(2, level);
+  const ix = X >= Math.pow(2, level) ? X - Math.pow(2, level + 1) : X;
+  const iy = level === 0 ? 0 : (Y >= Math.pow(2, level - 1) ? Y - Math.pow(2, level) : Y);
+  const west = ix * size, south = level === 0 ? -90 : iy * size;
+  if (south < -90 || south + size > 90) return null;    // 地球の範囲外になるID
+  return { level, packed: id, west, south, size, lat: south + size / 2, lng: west + size / 2 };
 }
 
 const fmt = n => String(+n.toFixed(7));
@@ -420,6 +449,7 @@ if (typeof document !== 'undefined') (function () {
     $('next').disabled = i === points.length - 1;
     cur = { lat: points[i].lat, lng: points[i].lng };
     center = { lat: cur.lat, lng: cur.lng };
+    if (points[i].tile) $('ndsLevel').value = points[i].tile.level;   // タイルIDで指定した地点は、そのIDのレベルに合わせる
     moved = false;
     draw();
     save();
