@@ -23,7 +23,7 @@
   .ghost { visibility: hidden; }   /* 場所は確保したまま見えなくする（出し入れで地図がずれないように） */
   html, body { height: 100%; margin: 0; }
   body {
-    display: grid; grid-template-columns: 300px minmax(0, 1fr);
+    display: grid; grid-template-columns: var(--side, 300px) 6px minmax(0, 1fr);
     background: var(--bg); color: var(--text);
     font-family: system-ui, -apple-system, "Hiragino Sans", "Yu Gothic UI", "Meiryo", sans-serif;
     font-size: 14px;
@@ -33,11 +33,11 @@
   /* ---- 左：入力と地点リスト ---- */
   aside {
     display: flex; flex-direction: column; gap: 10px; min-height: 0;
-    padding: 12px; background: var(--panel); border-right: 1px solid var(--line);
+    padding: 12px; background: var(--panel); min-width: 0;
   }
   .field-label { color: var(--sub); font-size: 12px; margin-bottom: 4px; display: block; }
   textarea {
-    width: 100%; height: 150px; resize: vertical; padding: 8px 10px; font-size: 14px; line-height: 1.5;
+    width: 100%; height: var(--inputH, 150px); resize: none; display: block; padding: 8px 10px; font-size: 14px; line-height: 1.5;
     color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 6px;
     white-space: pre; overflow: auto;
   }
@@ -75,7 +75,16 @@
   .settings { border-top: 1px solid var(--line); padding-top: 10px; }
 
   /* ---- 右：地図とストリートビュー ---- */
-  main { min-width: 0; min-height: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 1px; background: var(--line); }
+  main { min-width: 0; min-height: 0; display: flex; }
+  main > section:first-of-type { flex: 0 0 var(--split, 50%); }
+  main > section:last-of-type { flex: 1 1 0; }
+
+  /* ---- 境界線（ドラッグで幅・高さを変えられる） ---- */
+  .split { flex: 0 0 6px; background: var(--line); touch-action: none; user-select: none; }
+  .split:hover, .split.active { background: var(--accent); }
+  #splitSide, #splitMain { cursor: col-resize; }
+  #splitInput { height: 6px; margin: 0 -12px; cursor: row-resize; }
+  body.resizing iframe, body.resizing #overlay { pointer-events: none; }
   section { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--panel); }
   .bar { display: flex; flex-wrap: wrap; gap: 4px 10px; justify-content: space-between; align-items: center; min-height: 34px; padding: 4px 12px; color: var(--sub); font-size: 12px; }
   .bar a { color: var(--accent); text-decoration: none; }
@@ -96,11 +105,13 @@
   .pos { color: var(--text); user-select: all; }
   .placeholder { flex: 1; display: grid; place-items: center; color: var(--sub); padding: 20px; text-align: center; }
 
-  @media (max-width: 1100px) { main { grid-template-columns: 1fr; grid-template-rows: 1fr 1fr; } }
+  @media (max-width: 1100px) { main { flex-direction: column; } #splitMain { cursor: row-resize; } }
   @media (max-width: 700px) {
     html, body { height: auto; }
     body { display: block; }
-    aside { border-right: 0; border-bottom: 1px solid var(--line); }
+    aside { border-bottom: 1px solid var(--line); }
+    .split { display: none; }
+    textarea { height: 150px; }
     #list { max-height: 180px; flex: none; }
     main { display: block; }
     section { height: 70vh; border-bottom: 1px solid var(--line); }
@@ -121,6 +132,7 @@
     </label>
   </div>
   <div id="msg" role="status"></div>
+  <div class="split" id="splitInput" title="ドラッグで入力欄の高さを変更（ダブルクリックで元に戻す）"></div>
 
   <div class="row between">
     <span class="field-label" id="count" style="margin:0">地点</span>
@@ -145,6 +157,7 @@
     <label title="0=北 90=東 180=南 270=西">向き <input class="num" id="heading" type="number" min="0" max="359" value="0">°</label>
   </div>
 </aside>
+<div class="split" id="splitSide" title="ドラッグで左側の幅を変更（ダブルクリックで元に戻す）"></div>
 
 <main>
   <section>
@@ -171,6 +184,7 @@
       </svg>
     </div>
   </section>
+  <div class="split" id="splitMain" title="ドラッグで地図とストリートビューの境界を変更（ダブルクリックで元に戻す）"></div>
   <section>
     <div class="bar">
       <span class="tools">
@@ -291,10 +305,19 @@ if (typeof document !== 'undefined') (function () {
       localStorage.setItem(KEY, JSON.stringify({
         text: $('input').value, lngFirst: $('lngFirst').checked, index,
         type: $('type').value, zoom: $('zoom').value, heading: $('heading').value,
-        clickMode: $('clickMode').checked
+        clickMode: $('clickMode').checked, sizes
       }));
     } catch (e) {}
   }
+  // 境界線で変えた大きさ（side: 左側の幅px、split: 地図の割合%、inputH: 入力欄の高さpx）
+  let sizes = {};
+  function applySizes() {
+    const st = document.documentElement.style;
+    const set = (name, v, unit) => { if (v == null) st.removeProperty(name); else st.setProperty(name, v + unit); };
+    set('--side', sizes.side, 'px'); set('--split', sizes.split, '%'); set('--inputH', sizes.inputH, 'px');
+  }
+  let lastW = 0, lastH = 0;   // 地図を読み込んだときの枠の大きさ
+
   function restore() { try { return JSON.parse(localStorage.getItem(KEY)) || {}; } catch (e) { return {}; } }
 
   function setMsg(text, isError) {
@@ -380,6 +403,8 @@ if (typeof document !== 'undefined') (function () {
                  + '&z=' + zoomNow() + '&t=' + $('type').value + '&hl=ja&output=embed';
     $('pin').style.display = clickMode ? '' : 'none';
     if (!shifted) placePin();
+    const wr = $('mapWrap').getBoundingClientRect();
+    lastW = wr.width; lastH = wr.height;
     $('mapLink').href = 'https://www.google.com/maps/search/?api=1&query=' + ll;
     $('pos').textContent = posText();
     $('pos').nextElementSibling.hidden = false;
@@ -423,6 +448,50 @@ if (typeof document !== 'undefined') (function () {
     $('mapEmpty').hidden = $('svEmpty').hidden = false;
     $('prev').disabled = $('next').disabled = true;
   }
+
+  // ---- 境界線のドラッグ ----
+  const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), Math.max(lo, hi));
+  function splitter(id, key, calc) {
+    const el = $(id);
+    let start = null;
+    el.addEventListener('pointerdown', e => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      start = { x: e.clientX, y: e.clientY, inputH: $('input').getBoundingClientRect().height };
+      el.setPointerCapture(e.pointerId);
+      el.classList.add('active'); document.body.classList.add('resizing');
+    });
+    el.addEventListener('pointermove', e => { if (start) { sizes[key] = calc(e, start); applySizes(); } });
+    const end = () => {
+      if (!start) return;
+      start = null;
+      el.classList.remove('active'); document.body.classList.remove('resizing');
+      save();
+    };
+    el.addEventListener('pointerup', end);
+    el.addEventListener('pointercancel', end);
+    el.addEventListener('dblclick', () => { delete sizes[key]; applySizes(); save(); });
+  }
+  const mainEl = document.querySelector('main'), asideEl = document.querySelector('aside');
+  splitter('splitSide', 'side', e => Math.round(clamp(e.clientX, 200, window.innerWidth - 420)));
+  splitter('splitMain', 'split', e => {
+    const r = mainEl.getBoundingClientRect();
+    const stacked = getComputedStyle(mainEl).flexDirection === 'column';
+    const pct = stacked ? (e.clientY - r.top) / r.height * 100 : (e.clientX - r.left) / r.width * 100;
+    return +clamp(pct, 15, 85).toFixed(2);
+  });
+  splitter('splitInput', 'inputH', (e, st) => Math.round(clamp(st.inputH + e.clientY - st.y, 50, asideEl.clientHeight - 290)));
+
+  // 地図の枠の大きさが変わったら読み込み直す（クリック位置の計算は「指定した中心＝枠の中央」が前提のため）
+  let roTimer = null;
+  new ResizeObserver(() => {
+    clearTimeout(roTimer);
+    roTimer = setTimeout(() => {
+      const r = $('mapWrap').getBoundingClientRect();
+      if (!r.width || (Math.abs(r.width - lastW) < 1 && Math.abs(r.height - lastH) < 1)) return;
+      if (cur && $('clickMode').checked) drawMap(); else { lastW = r.width; lastH = r.height; }
+    }, 300);
+  }).observe($('mapWrap'));
 
   // ---- イベント ----
   $('load').addEventListener('click', () => load(0));
@@ -546,6 +615,7 @@ if (typeof document !== 'undefined') (function () {
 
   // ---- 起動時：URLの # 以降（; 区切り）か、前回の入力を復元 ----
   const saved = restore();
+  if (saved.sizes && typeof saved.sizes === 'object') { sizes = saved.sizes; applySizes(); }
   if (saved.type) $('type').value = saved.type;
   if (saved.zoom) $('zoom').value = saved.zoom;
   if (saved.heading) $('heading').value = saved.heading;
