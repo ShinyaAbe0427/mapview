@@ -472,14 +472,23 @@ if (typeof document !== 'undefined') (function () {
 
   $('recenter').addEventListener('click', () => { if (cur) { center = { lat: cur.lat, lng: cur.lng }; drawMap(); } });
 
-  // ホイール：ズーム（連続操作はまとめて1回だけ読み込み直す）
-  let wheelTimer = null;
-  $('overlay').addEventListener('wheel', e => {
+  // ホイール：カーソルの位置を基準にズーム（連続操作はまとめて1回だけ読み込み直す）
+  let wheelTimer = null, anchor = null;   // anchor: 回し始めたときにカーソルの下にあった地点
+  ov.addEventListener('wheel', e => {
     e.preventDefault();
-    if (!cur || !e.deltaY) return;
+    if (!cur || !center || !e.deltaY || drag) return;
+    const r = ov.getBoundingClientRect();
+    const ox = e.clientX - r.left - r.width / 2, oy = e.clientY - r.top - r.height / 2;
+    if (!anchor) anchor = offsetToLatLng(center.lat, center.lng, zoomNow(), ox, oy);
     $('zoom').value = Math.min(21, Math.max(3, zoomNow() + (e.deltaY < 0 ? 1 : -1)));
     clearTimeout(wheelTimer);
-    wheelTimer = setTimeout(() => { drawMap(); save(); }, 250);
+    wheelTimer = setTimeout(() => {
+      // ズーム後も、カーソルの下に同じ地点が来るように中心を決める
+      const c = offsetToLatLng(anchor.lat, anchor.lng, zoomNow(), -ox, -oy);
+      anchor = null;
+      if (isFinite(c.lat) && Math.abs(c.lat) <= 85) center = c;
+      drawMap(); save();
+    }, 250);
   }, { passive: false });
 
   // 座標のコピー（地図側・ストリートビュー側の両方）
