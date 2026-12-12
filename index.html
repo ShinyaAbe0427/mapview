@@ -75,15 +75,15 @@
   /* ---- 右：地図とストリートビュー ---- */
   main { min-width: 0; min-height: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 1px; background: var(--line); }
   section { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--panel); }
-  .bar { display: flex; justify-content: space-between; align-items: center; padding: 5px 12px; color: var(--sub); font-size: 12px; }
+  .bar { display: flex; flex-wrap: wrap; gap: 4px 10px; justify-content: space-between; align-items: center; min-height: 34px; padding: 4px 12px; color: var(--sub); font-size: 12px; }
   .bar a { color: var(--accent); text-decoration: none; }
   .bar a:hover { text-decoration: underline; }
   iframe { flex: 1; width: 100%; border: 0; background: var(--bg); }
   .mapwrap { flex: 1; min-height: 0; position: relative; display: flex; }
   #overlay { position: absolute; inset: 0; cursor: crosshair; }
-  .bar .tools { display: flex; gap: 10px; align-items: center; min-width: 0; }
+  .bar .tools { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; min-width: 0; }
   .bar button { padding: 2px 8px; font-size: 12px; }
-  #pos { color: var(--text); }
+  .pos { color: var(--text); user-select: all; }
   .placeholder { flex: 1; display: grid; place-items: center; color: var(--sub); padding: 20px; text-align: center; }
 
   @media (max-width: 1100px) { main { grid-template-columns: 1fr; grid-template-rows: 1fr 1fr; } }
@@ -144,7 +144,8 @@
         <label title="オン：地図をクリックした場所へストリートビューを移動します（ホイールでズーム）&#10;オフ：Googleマップ本来の操作（ドラッグで移動など）ができます">
           <input type="checkbox" id="clickMode" checked> クリックで移動
         </label>
-        <span id="pos" class="mono"></span>
+        <span id="pos" class="pos mono" title="いま表示している座標（緯度, 経度）"></span>
+        <button class="copy" type="button" hidden title="座標をコピー">コピー</button>
         <button id="add" type="button" hidden title="クリックした位置を地点リストの末尾に追加します">＋ リストに追加</button>
       </span>
       <a id="mapLink" target="_blank" rel="noopener" hidden>Googleマップで開く ↗</a>
@@ -156,7 +157,14 @@
     </div>
   </section>
   <section>
-    <div class="bar"><span>ストリートビュー</span><a id="svLink" target="_blank" rel="noopener" hidden>Googleマップで開く ↗</a></div>
+    <div class="bar">
+      <span class="tools">
+        <span>ストリートビュー</span>
+        <span id="svPos" class="pos mono" title="ストリートビューを開いた座標（緯度, 経度）。ストリートビュー内で移動しても、この値は変わりません"></span>
+        <button class="copy" type="button" hidden title="座標をコピー">コピー</button>
+      </span>
+      <a id="svLink" target="_blank" rel="noopener" hidden>Googleマップで開く ↗</a>
+    </div>
     <div class="placeholder" id="svEmpty">近くにストリートビューがない地点では、何も表示されないことがあります</div>
     <iframe id="sv" title="ストリートビュー" hidden referrerpolicy="no-referrer-when-downgrade" allowfullscreen></iframe>
   </section>
@@ -323,12 +331,15 @@ if (typeof document !== 'undefined') (function () {
 
   const zoomNow = () => Math.min(21, Math.max(3, Math.round(+$('zoom').value) || 17));
 
+  const posText = () => fmt(cur.lat) + ', ' + fmt(cur.lng);
+
   function drawMap() {
     if (!cur) return;
     const ll = llOf(cur);
     $('map').src = 'https://www.google.com/maps?q=' + ll + '&z=' + zoomNow() + '&t=' + $('type').value + '&hl=ja&output=embed';
     $('mapLink').href = 'https://www.google.com/maps/search/?api=1&query=' + ll;
-    $('pos').textContent = fmt(cur.lat) + ', ' + fmt(cur.lng);
+    $('pos').textContent = posText();
+    $('pos').nextElementSibling.hidden = false;
     $('add').hidden = !moved;
     $('overlay').hidden = !$('clickMode').checked;
     $('mapWrap').hidden = $('mapLink').hidden = false;
@@ -341,6 +352,8 @@ if (typeof document !== 'undefined') (function () {
     const h = (((+$('heading').value || 0) % 360) + 360) % 360;
     $('sv').src  = 'https://www.google.com/maps?layer=c&cbll=' + ll + '&cbp=11,' + h + ',0,0,0&hl=ja&output=svembed';
     $('svLink').href  = 'https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=' + ll + '&heading=' + h;
+    $('svPos').textContent = posText();
+    $('svPos').nextElementSibling.hidden = false;
     $('sv').hidden = $('svLink').hidden = false;
     $('svEmpty').hidden = true;
   }
@@ -350,7 +363,8 @@ if (typeof document !== 'undefined') (function () {
   function clearView() {
     for (const id of ['mapWrap', 'sv', 'mapLink', 'svLink', 'add']) $(id).hidden = true;
     $('map').removeAttribute('src'); $('sv').removeAttribute('src');
-    cur = null; moved = false; $('pos').textContent = '';
+    cur = null; moved = false;
+    for (const id of ['pos', 'svPos']) { $(id).textContent = ''; $(id).nextElementSibling.hidden = true; }
     $('mapEmpty').hidden = $('svEmpty').hidden = false;
     $('prev').disabled = $('next').disabled = true;
   }
@@ -386,6 +400,28 @@ if (typeof document !== 'undefined') (function () {
     clearTimeout(wheelTimer);
     wheelTimer = setTimeout(() => { drawMap(); save(); }, 250);
   }, { passive: false });
+
+  // 座標のコピー（地図側・ストリートビュー側の両方）
+  async function copyText(text) {
+    try { await navigator.clipboard.writeText(text); return true; } catch (e) {}
+    const ta = document.createElement('textarea');   // 古い環境やローカルファイル向けの予備の方法
+    ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch (e) {}
+    ta.remove();
+    return ok;
+  }
+  for (const btn of document.querySelectorAll('button.copy')) {
+    btn.addEventListener('click', async () => {
+      const text = btn.previousElementSibling.textContent;
+      if (!text) return;
+      const ok = await copyText(text);
+      btn.textContent = ok ? 'コピーしました' : 'コピーできませんでした';
+      clearTimeout(btn._t);
+      btn._t = setTimeout(() => { btn.textContent = 'コピー'; }, 1500);
+    });
+  }
 
   // クリックした位置を地点リストに追加
   $('add').addEventListener('click', () => {
