@@ -91,7 +91,17 @@
   .bar a:hover { text-decoration: underline; }
   iframe { flex: 1; width: 100%; border: 0; background: var(--bg); }
   .mapwrap { flex: 1; min-height: 0; position: relative; display: flex; overflow: hidden; }
-  #overlay { position: absolute; inset: 0; cursor: crosshair; touch-action: none; }
+  #overlay {
+    position: absolute; inset: 0; cursor: crosshair; touch-action: none;
+    /* 左上（Googleの「マップで開く」の位置）だけ板をくり抜いて、Google側のリンクを押せるようにする */
+    clip-path: polygon(140px 0, 100% 0, 100% 100%, 0 100%, 0 56px, 140px 56px);
+  }
+  #sat {
+    position: absolute; left: 6px; bottom: 4px; width: 58px; height: 54px; padding: 0; line-height: 1.25;
+    font-size: 12px; font-weight: 600; border-radius: 8px; border: 2px solid #fff;
+    background: #2f4f2f; color: #fff; box-shadow: 0 1px 4px rgba(0, 0, 0, .4);
+  }
+  #sat.on { background: #f1f3f4; color: #1c2330; }
   #overlay.dragging { cursor: grabbing; }
   .mapwrap { --sx: 0px; --sy: 0px; }               /* ドラッグ中の一時的な位置ずらし */
   .mapwrap iframe { transform: translate(var(--sx), var(--sy)); }
@@ -215,6 +225,7 @@
       <iframe id="map" title="地図" referrerpolicy="no-referrer-when-downgrade" allowfullscreen></iframe>
       <canvas id="grid" aria-hidden="true"></canvas>
       <div id="overlay"></div>
+      <button id="sat" type="button" title="地図と航空写真を切り替えます">航空<br>写真</button>
       <svg id="pin" viewBox="0 0 28 40" aria-hidden="true">
         <path d="M14 39.5C14 39.5 1 23 1 14A13 13 0 0 1 27 14C27 23 14 39.5 14 39.5Z" fill="#e53935" stroke="#8e1b18" stroke-width="1"/>
         <circle cx="14" cy="14" r="4.5" fill="#7a1512"/>
@@ -568,6 +579,11 @@ if (typeof document !== 'undefined') (function () {
     $('map').src = 'https://www.google.com/maps?' + (clickMode ? 'll=' + llOf(center) : 'q=' + ll)
                  + '&z=' + zoomNow() + '&t=' + $('type').value + '&hl=ja&output=embed';
     $('pin').style.display = clickMode ? '' : 'none';
+    // 切り替えボタン：クリックで移動オンのときだけ出す（オフのときはGoogle側の切り替えがそのまま使える）
+    const isSat = $('type').value !== 'm';
+    $('sat').style.display = clickMode ? '' : 'none';
+    $('sat').classList.toggle('on', isSat);
+    $('sat').innerHTML = isSat ? '地図' : '航空<br>写真';
     if (!shifted) placePin();
     const wr = $('mapWrap').getBoundingClientRect();
     lastW = wr.width; lastH = wr.height;
@@ -774,6 +790,12 @@ if (typeof document !== 'undefined') (function () {
   window.addEventListener('resize', closeCtx);
   window.addEventListener('blur', closeCtx);
   ctx.addEventListener('contextmenu', e => e.preventDefault());
+
+  // 地図 ⇄ 航空写真（地名つき）の切り替え。左下の「地図」の選択とも連動する
+  $('sat').addEventListener('click', () => {
+    $('type').value = $('type').value === 'm' ? 'h' : 'm';
+    drawMap(); save();
+  });
 
   $('recenter').addEventListener('click', () => { if (cur) { center = { lat: cur.lat, lng: cur.lng }; drawMap(); } });
 
